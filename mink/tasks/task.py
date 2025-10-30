@@ -76,7 +76,6 @@ class Task(abc.ABC):
 
         self.cost = cost
         self.gain = gain
-        self.lm_damping = lm_damping
 
     @abc.abstractmethod
     def compute_error(self, configuration: Configuration) -> np.ndarray:
