@@ -23,40 +23,36 @@ class Objective(NamedTuple):
 
 
 class Task(abc.ABC):
-    r"""Abstract base class for kinematic tasks.
+    """Abstract base class for kinematic tasks.
 
     Subclasses must implement the configuration-dependent task error
     :py:meth:`~Task.compute_error` and Jacobian :py:meth:`~Task.compute_jacobian`
     functions.
 
-    The error function :math:`e(q) \in \mathbb{R}^{k}` is the quantity that
+    The error function :math:`e(q) \\in \\mathbb{R}^{k}` is the quantity that
     the task aims to drive to zero (:math:`k` is the dimension of the
     task). It appears in the first-order task dynamics:
 
     .. math::
 
-        J(q) \Delta q = -\alpha e(q)
+        J(q) \\Delta q = -\\alpha e(q)
 
-    The Jacobian matrix :math:`J(q) \in \mathbb{R}^{k \times n_v}`, with
+    The Jacobian matrix :math:`J(q) \\in \\mathbb{R}^{k \\times n_v}`, with
     :math:`n_v` the dimension of the robot's tangent space, is the
     derivative of the task error :math:`e(q)` with respect to the
-    configuration :math:`q \in \mathbb{R}^{n_q}`. The configuration displacement
-    :math:`\Delta q` is the output of inverse kinematics; we divide it by dt to get a
+    configuration :math:`q \\in \\mathbb{R}^{n_q}`. The configuration displacement
+    :math:`\\Delta q` is the output of inverse kinematics; we divide it by dt to get a
     commanded velocity.
 
     In the first-order task dynamics, the error :math:`e(q)` is multiplied
-    by the task gain :math:`\alpha \in [0, 1]`. This gain can be 1.0 for
+    by the task gain :math:`\\alpha \\in [0, 1]`. This gain can be 1.0 for
     dead-beat control (*i.e.* converge as fast as possible), but might be
     unstable as it neglects our first-order approximation. Lower values
     cause slow down the task, similar to low-pass filtering.
     """
 
-    def __init__(
-        self,
-        cost: np.ndarray,
-        gain: float = 1.0,
-        lm_damping: float = 0.0,
-    ):
+    def __init__(self, cost: np.ndarray, gain: float=1.0, lm_damping: float=0.0
+        ):
         """Constructor.
 
         Args:
@@ -68,18 +64,17 @@ class Task(abc.ABC):
             Increase this value if the task is too jerky under unfeasible targets, but
             beware that a larger damping slows down the task.
         """
-        if not 0.0 <= gain <= 1.0:
-            raise InvalidGain("`gain` must be in the range [0, 1]")
-
+        if not (0.0 <= gain <= 1.0):
+            raise InvalidGain(f"Gain should be in [0, 1], got {gain}")
         if lm_damping < 0.0:
-            raise InvalidDamping("`lm_damping` must be >= 0")
-
-        self.cost = cost
+            raise InvalidDamping(f"Damping should be non-negative, got {lm_damping}")
+        
+        self.cost = np.asarray(cost)
         self.gain = gain
         self.lm_damping = lm_damping
 
     @abc.abstractmethod
-    def compute_error(self, configuration: Configuration) -> np.ndarray:
+    def compute_error(self, configuration: Configuration) ->np.ndarray:
         """Compute the task error at the current configuration.
 
         Args:
@@ -88,10 +83,10 @@ class Task(abc.ABC):
         Returns:
             Task error vector :math:`e(q)`.
         """
-        raise NotImplementedError
+        pass
 
     @abc.abstractmethod
-    def compute_jacobian(self, configuration: Configuration) -> np.ndarray:
+    def compute_jacobian(self, configuration: Configuration) ->np.ndarray:
         """Compute the task Jacobian at the current configuration.
 
         Args:
@@ -100,19 +95,19 @@ class Task(abc.ABC):
         Returns:
             Task jacobian :math:`J(q)`.
         """
-        raise NotImplementedError
+        pass
 
-    def compute_qp_objective(self, configuration: Configuration) -> Objective:
-        r"""Compute the matrix-vector pair :math:`(H, c)` of the QP objective.
+    def compute_qp_objective(self, configuration: Configuration) ->Objective:
+        """Compute the matrix-vector pair :math:`(H, c)` of the QP objective.
 
         This pair is such that the contribution of the task to the QP objective is:
 
         .. math::
 
-            \| J \Delta q + \alpha e \|_{W}^2 = \frac{1}{2} \Delta q^T H
-            \Delta q + c^T q
+            \\| J \\Delta q + \\alpha e \\|_{W}^2 = \\frac{1}{2} \\Delta q^T H
+            \\Delta q + c^T q
 
-        The weight matrix :math:`W \in \mathbb{R}^{k \times k}` weights and
+        The weight matrix :math:`W \\in \\mathbb{R}^{k \\times k}` weights and
         normalizes task coordinates to the same unit. The unit of the overall
         contribution is [cost]^2.
 
@@ -122,17 +117,22 @@ class Task(abc.ABC):
         Returns:
             Pair :math:`(H(q), c(q))`.
         """
-        jacobian = self.compute_jacobian(configuration)  # (k, nv)
-        minus_gain_error = -self.gain * self.compute_error(configuration)  # (k,)
-
-        weight = np.diag(self.cost)
-        weighted_jacobian = weight @ jacobian
-        weighted_error = weight @ minus_gain_error
-
-        mu = self.lm_damping * weighted_error @ weighted_error
-        eye_tg = np.eye(configuration.model.nv)
-
-        H = weighted_jacobian.T @ weighted_jacobian + mu * eye_tg  # (nv, nv)
-        c = -weighted_error.T @ weighted_jacobian  # (nv,)
-
-        return Objective(H, c)
+        error = self.compute_error(configuration)
+        jacobian = self.compute_jacobian(configuration)
+        
+        # Weight matrix W is diagonal with cost^2 on the diagonal
+        W = np.diag(self.cost ** 2)
+        
+        # Compute H = 2 * J^T * W * J
+        H = 2.0 * jacobian.T @ W @ jacobian
+        
+        # Add Levenberg-Marquardt damping (regularization)
+        if self.lm_damping > 0.0:
+            error_norm = np.linalg.norm(error)
+            damping_factor = self.lm_damping * error_norm
+            H += damping_factor * np.eye(H.shape[0])
+        
+        # Compute c = 2 * alpha * J^T * W * e
+        c = 2.0 * self.gain * jacobian.T @ W @ error
+        
+        return Objective(H=H, c=c)
